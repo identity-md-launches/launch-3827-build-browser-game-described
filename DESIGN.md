@@ -1,6 +1,6 @@
 # Lantern Locks: design
 
-The design as it is built in `src/game` (stage 2 of 3), plus the platform kit
+The design as it is built in `src/game` (stage 3 of 3, finished), plus the platform kit
 pieces it relies on. Values come from the source files named in each section.
 
 ## Overview
@@ -43,8 +43,23 @@ burst `rgb(2.6, 1.8, 0.8)` (HDR, bloomed) with a `#ffc070` point light; embers
 from `#3a0a28` to `#ff9a3a` as the light burns it.
 
 Scene (`src/game/index.ts`, `src/game/roomview.ts`): background `#07070d`, fog
-`#0a0a14` (exp2, density 0.022), hemisphere light `#51608f` over `#1a1420`,
-moonlight `#8fa4d8`, lantern light `#ffb060`.
+`#0a0a14` (exp2, density 0.022), hemisphere light `#5a6a9c` over `#2a2030`
+(intensity 0.95), moonlight `#9fb2e4` (1.25), lantern light `#ffb060`.
+
+Night (`src/game/atmosphere.ts`): sky gradient `#04040b`, `#0b0d22`, `#1d1a33`,
+`#2a2236` at the horizon, then `#07070d`, with stars in `rgb(235,235,255)`,
+`rgb(180,200,255)` and `rgb(255,220,180)` and a cloud band `rgba(90,80,130,0.1)`.
+Moon disc `#e9ecf6`, tinted `rgb(1.3,1.35,1.5)`. Moonlight shafts `#8fa4e0` at
+opacity 0.027 to 0.063, additive. Falling ash `#b8c4e8` at 0.55. Torch flames
+tinted `rgb(1.8,1.2,0.7)` with a `#ff9a4a` glow, on bronze `#8a5a2c` brackets.
+
+Sparks (`Effects.burst` and `Effects.ringBurst`, colours in `src/game/index.ts`):
+gold `rgb(2.2,1.5,0.6)` (turns, the lantern lighting, the flare, embers, the gate,
+a win), cool `rgb(0.9,1.3,2.2)` (undo, a burned wisp), violet `rgb(1.6,0.9,2.4)`
+(an eye lighting, a burned lurker), shadow `rgb(0.55,0.25,0.8)` (a shade arriving,
+the surge, a loss), dust `rgb(0.5,0.45,0.4)` (doors), blood `rgb(1.8,0.3,0.2)`
+(a bite), and each lock's own beam colour times 2.2 (a lock lighting, the seal
+filling, a wrong colour, the room opening).
 
 Beam colours (`beamColor` in `src/game/roomview.ts`): three bits, red 1, green 2,
 blue 4. White (7) is `rgb(1.0, 0.9, 0.68)`, red `rgb(1.0, 0.22, 0.16)`, green
@@ -88,7 +103,16 @@ shadow. Depth lives in the 3D scene. A shadow-casting moon covers the room (the
 shadow map is 2048 on high quality and 1024 on medium, with no shadows on low).
 Point lights sit at the lantern, each lit lock, each glass, and the four
 longest beam runs. Unreal bloom runs on medium and high (strength 0.55, radius
-0.55, threshold 0.9), plus exponential fog.
+0.55, threshold 0.9), plus exponential fog. Torches are sprites, not lights, so
+they cost no shading. Behind the room is a 160 m sky sphere (not fogged) with
+the moon placed where the moonlight comes from. Crossed, tilted planes make
+the moonlight shafts. Rubble (instanced dodecahedra) along the foot of the walls
+casts and receives shadows. If frames stay slower than about 28 a second for
+3 s, `render` stops using the bloom pass and draws straight to the screen.
+
+Counts by `kit.quality` (low, medium, high): stars 700, 1600, 1600; ash 220,
+520, 900; rubble 40, 90, 140; torches up to 4, 7, 7; moon shafts 0, 3, 5;
+spark pool 260, 500, 800 (bursts halved on low).
 
 ## Shapes
 
@@ -112,6 +136,9 @@ gates are iron bars that slide into the floor or up into the lintel.
 | Flare ring | `Effects.flare` | A gold ring that runs out to 4.4 m in 0.45 s, with a point-light burst |
 | Embers | `Effects.drop` | Glowing motes left by burned shades. They bob, drift toward a keeper within 2.6 m, and fade after 16 s |
 | Turn pulse | `Effects.turned` | A gold ring that widens on the floor under a device as it turns |
+| Spark bursts | `Effects.burst`, `Effects.ringBurst` in `src/game/effects.ts` | One pooled point cloud. Bursts fly out, slow, fall and fade to black (additive). Thrown on every event: turn, undo, reset, lock lit, wrong colour, eye lit, door moving, seal tick, room opened, room entered, shade arriving or burned, bite, ember taken, flare, surge, end of run |
+| Night dressing | `Atmosphere` in `src/game/atmosphere.ts` | Sky, moon, shafts, falling ash, wall torches and rubble, rebuilt for each room. A torch between the camera and the keeper dims to 12% so it never hides the play |
+| Title view | `placeCamera(dt, snap, wide)` in `src/game/index.ts` | On the title and before a run, the camera circles the whole room at a wide distance. In play it follows the keeper |
 | Edge chevrons | `drawMarks` in `src/game/overlay.ts` | One per shade out of sight, at the edge of the clear area and pointing at it. Lurkers are larger and red |
 | Hit and low-oil edges | `drawEdges` in `src/game/overlay.ts` | A red edge after a bite, and a darkening edge below a third of the oil. Both are clipped to the free area |
 
@@ -122,7 +149,9 @@ The labels are short so that the segmented control fits beside its label at 320p
 
 ## Motion
 
-The beam shimmers, the dust drifts, the keeper bobs and the lantern flickers.
+Ash falls through the moon shafts, the shafts breathe slowly, torches gutter,
+and sparks mark every event. Under reduced motion the ash falls at a third of
+its speed and the torches barely move. The beam shimmers, the dust drifts, the keeper bobs and the lantern flickers.
 Under `kit.reducedMotion`, the beam shimmer and the keeper's bob are off and the
 lantern flicker is cut to a sixth. A bite shakes the camera briefly (0.22 to
 0.35 m, fading over about 0.3 s) and flashes a red edge. Under reduced motion
@@ -140,3 +169,13 @@ is less than half as strong, and embers do not bob.
 - Don't add 2D panels for things the kit already shows (objective, meters,
   counters, notices), and don't copy sizes out of `shell.css`.
 - Don't add uppercase or tracked text in the game's own drawing.
+
+## Sound
+
+All of it is generated in `src/game/audio.ts` and connected to `kit.audio.out`.
+The bed has four layers: low filtered air, a four-voice pad that moves through
+A minor chords every 9 s, a hum that rises with the beam, and a whisper that
+swells as shades come near. A music box plays over them: sine bells from the
+current chord in an eight-note phrase, about one every 2 to 4 s. It grows a
+little louder room by room and thins out or stops when shades are close. Each
+event has its own sound, and all of them go through a generated convolution reverb.

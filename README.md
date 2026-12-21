@@ -8,7 +8,7 @@ One kit serves every kind of game. The brief of each job says which kind it is b
 (an adventure, an arcade game, a joke game, a puzzle, a calm place, or whatever its
 creator described) and with that how long a run is, how it ends and what it is scored on.
 
-The game in `src/game` is **Lantern Locks** (stage 2 of 3: depth, on top of stage 1's world and core loop).
+The game in `src/game` is **Lantern Locks** (stage 3 of 3, finished: look, sound and feel, on top of stage 2's depth and stage 1's world and core loop).
 See [Lantern Locks](#lantern-locks) below for how it plays, how to preview it and what was checked.
 
 ## Run it
@@ -78,6 +78,74 @@ split the beam in two, and doors that stay open only while light falls on an eye
 crystal. Once every lock in a room is lit at the same moment, the gate opens.
 Walk through it to enter the next room. Leaving the eighth room wins the run.
 There is no clock, and any turn can be undone.
+
+### Stage 3: finish
+
+- **Night and atmosphere** (`src/game/atmosphere.ts`, new). Above the roofless
+  vault is a starry sky sphere with a low moon, placed where the
+  shadow-casting moonlight comes from. Shafts of moonlight lean in through the
+  roof, and pale ash falls through them. Bronze torches gutter on the walls, and
+  rubble lies along their feet and casts shadows. All of it is rebuilt for each
+  room. A torch between the camera and the keeper dims, so it never hides the
+  play.
+- **Effects on every event** (`Effects.burst` and `ringBurst` in
+  `src/game/effects.ts`): one pooled spark system. Sparks mark a turn, an undo
+  or a reset, a lock lighting (in its own colour), a wrong colour, an eye
+  lighting, doors grinding (dust), each tick of the seal, a room opening (every
+  lock and the gate), the lantern lighting as you enter, a shade arriving or
+  burning, a bite, an ember taken, a flare, the surge, and the end of the run.
+- **Light**: brighter fill and moonlight, so the far side of a room reads.
+- **Title view**: on the title screen the camera circles the whole room instead
+  of the keeper.
+- **Sound**: a music box over the existing bed (air, a chord pad, the beam's
+  hum, the shades' whisper). It plays bell notes from the current chord in an
+  eight-note phrase, grows a little with depth and goes quiet when shades are
+  near. Every event already had its own generated sound.
+- **Quality and comfort**: stars, ash, rubble, torches, moon shafts and the
+  spark pool scale with `kit.quality` (the counts are in DESIGN.md). Reduced
+  motion slows the ash to a third and steadies the torches, with no new shake or
+  flash. If frames stay under about 28 a second for 3 s, the glow pass is
+  dropped and the scene is drawn directly (`render` in `src/game/index.ts`).
+- The title, tagline ("Bend the light. Open every lock.") and the 46-word
+  briefing were kept: they say the goal, the undo and the danger, and the
+  stage 1 and 2 reviews passed them.
+- Still no items: `items.json` is `{ "items": [] }`, nothing calls `kit.owns`,
+  and there is no `resume` or `preview`.
+
+### Validation (stage 3)
+
+Run on this machine (2 CPUs, load average 7 to 11 from other work during the
+run) against the final source.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Typecheck | `npx tsc --noEmit -p .` | exit 0 |
+| Production build | `npm run build` | `source check: src/game is clean (13 files)`, then Vite built `dist/` (JS 795 kB, 217 kB gzip) |
+| Scene size | scratch harness: `src/game` bundled with esbuild and run in Node with a mock kit; it counts triangles of visible meshes (instances counted each) | 10,148 triangles at the title on High, 6,372 on Low |
+| No input | same harness | Fair: "The lamp went out" at 95.0 s, with no errors |
+| Random input | same harness: 240 s of random walking, looking, turning, undo, reset and flare | 0 exceptions. Notices and the loss screen fired as expected |
+| Full run by input only | scratch bot: it finds each room's solution with `traceRoom`, walks a grid path to each device through `update(dt, input)`, faces it, presses Turn, waits for the seal, flares at eclipses, then walks out through the gate | Fair, Calm and Grim: rooms 1 to 6 opened (Fair: room 6 at 100 s, 27 turns). In room 7 the bot ran out of oil on all three: it never dodges shades or goes back to the beam to refill. Stage 2's bot, which played the same rules, won on Fair and Calm |
+| Screens in a browser | Playwright with Chrome Headless Shell 161 (SwiftShader), serving `dist/` with `vite preview`: title, then Play, at 1280x720, 390x844 and 844x390 | Screenshots checked by eye. The kit's objective, meter and counters do not overlap, nothing is cut off, and the scene shows the sky, the shafts, ash, torches, rubble and the beam. The only console warning is the kit's `PCFSoftShadowMap` notice. No requests left the local server |
+| Frame rate | same browser | **Not measured meaningfully.** Software WebGL on the loaded CPU gave about 1 frame a second, which says nothing about a laptop GPU. The 30 fps target is met by design (sprite torches, no new lights, pooled particles, quality scaling), and the slow-frame fallback is there if it is not |
+| Design probe | `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste` | **Did not complete.** Run twice; its first screenshot timed out after 30 s both times because software rendering of the 3D title scene was too slow on this machine. The title copy and kit screens are unchanged since stage 2, which scored 14 of 16 (the 2 fails are the kit's protected `shell.css`) |
+
+Limitations: no real GPU, physical phone, touch screen, controller or screen
+reader was used. Touch buttons were not shown in the browser runs, because the
+pages were driven by a mouse. The bot did not finish rooms 7 and 8 in this stage.
+Audio ran against a mock in the harness and was not listened to.
+
+**Better Interface review, stage 3.** Accessibility: the new motion is soft
+(ash, shafts, torches, sparks). Under reduced motion the ash slows and the
+torches steady (`Atmosphere.update`, `src/game/atmosphere.ts`). Sparks fade
+out and never flash the screen. There is no new shake. Layout: **fixed.**
+Torches on the near wall covered the keeper in the 390x844 and 1280x720 shots;
+they now dim when they come between the camera and the keeper. The HUD was
+checked at all three sizes. Writing: no new text. Typography: no new text
+styles. Colors: **fixed.** The far half of room 1 was nearly black in the
+1280x720 shot, so the hemisphere light went from 0.55 to 0.95 and the moon from
+0.9 to 1.25 (`src/game/roomview.ts`). New tokens are in DESIGN.md. Contrast of
+the HUD canvas over the moving scene was not measured. UI: no new panels or
+controls.
 
 ### Stage 2: depth
 

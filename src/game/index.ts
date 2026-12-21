@@ -28,13 +28,14 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
+import { Atmosphere } from './atmosphere';
 import { createSound } from './audio';
 import { cellAt, fewestTurns, parseRoom, traceRoom, type Room, type Trace } from './beam';
 import { buildKeeper } from './keeper';
 import { Effects } from './effects';
 import { clearOverlay, drawOverlay, type Mark, type OverlayFx, type Prompt } from './overlay';
 import { ROOMS } from './rooms';
-import { BEAM_Y, RoomView, S, cellX, cellZ } from './roomview';
+import { BEAM_Y, RoomView, S, beamColor, cellX, cellZ } from './roomview';
 import { Shades, distToSegment, type ShadeKind } from './shades';
 
 const WALK = 4.4;
@@ -80,6 +81,18 @@ function flareKey(device: InputState['device']): string {
   return 'Shift';
 }
 
+// Colours for sparks, bright enough to bloom.
+const GOLD = new THREE.Color(2.2, 1.5, 0.6);
+const COOL = new THREE.Color(0.9, 1.3, 2.2);
+const VIOLET = new THREE.Color(1.6, 0.9, 2.4);
+const SHADOW = new THREE.Color(0.55, 0.25, 0.8);
+const DUST = new THREE.Color(0.5, 0.45, 0.4);
+const BLOOD = new THREE.Color(1.8, 0.3, 0.2);
+
+function bright(bits: number): THREE.Color {
+  return beamColor(bits).multiplyScalar(2.2);
+}
+
 const COLOR_WORD: Record<number, string> = { 7: 'white', 1: 'red', 2: 'green', 4: 'blue' };
 
 function lockWords(room: Room): string {
@@ -102,6 +115,7 @@ function setup(kit: Kit): Game {
   scene.add(keeper.group);
   const shades = new Shades(scene);
   const effects = new Effects(kit, scene);
+  const atmosphere = new Atmosphere(kit, scene, view.glowMap(), view.stoneMaterial());
   const sound = createSound(kit);
 
   // ---- the run -------------------------------------------------------------
@@ -155,6 +169,7 @@ function setup(kit: Kit): Game {
   let inBeam = false;
   let lowWarned = false;
   let idleSpin = 0;
+  let idleSeen = false;
   const prompt: Prompt = { x: 0, y: 0, title: '', keys: '', visible: false };
 
   const logical = (i: number): number => ((settings[i] % 4) + 4) % 4;
@@ -168,13 +183,34 @@ function setup(kit: Kit): Game {
       teach('eclipse', `A lurker is swallowing the beam. Flare (${flareKey(device)}) to throw it out, or let the light burn it.`, 6);
     }
     let newLock = false;
-    trace.locksLit.forEach((lit, i) => { if (lit && !before.locksLit[i]) newLock = true; });
+    trace.locksLit.forEach((lit, i) => {
+      if (!lit || before.locksLit[i]) return;
+      newLock = true;
+      const l = room.locks[i];
+      effects.burst(cellX(l.col), BEAM_Y, cellZ(l.row), bright(l.color), 46, 3.6, 1.6);
+    });
     if (newLock && !trace.allLit) sound.play('lock');
-    trace.eyesLit.forEach((lit, i) => { if (lit && !before.eyesLit[i]) sound.play('eye'); });
-    if (trace.doorsOpen !== before.doorsOpen) sound.play('door');
+    trace.eyesLit.forEach((lit, i) => {
+      if (!lit || before.eyesLit[i]) return;
+      sound.play('eye');
+      const e = room.eyes[i];
+      effects.burst(cellX(e.col), BEAM_Y, cellZ(e.row), VIOLET, 30, 2.6, 1);
+    });
+    if (trace.doorsOpen !== before.doorsOpen) {
+      sound.play('door');
+      for (const d of room.doors) {
+        effects.burst(cellX(d.col), 0.4, cellZ(d.row), DUST, 26, 2.2, -0.3);
+        effects.burst(cellX(d.col), 2.3, cellZ(d.row), DUST, 14, 1.4, -0.6);
+      }
+    }
     const wrong = trace.lockColors.some((c, i) => c !== 0 && !trace.locksLit[i] && before.lockColors[i] !== c);
     if (wrong) {
       sound.play('wrong');
+      trace.lockColors.forEach((c, i) => {
+        if (c === 0 || trace.locksLit[i] || before.lockColors[i] === c) return;
+        const l = room.locks[i];
+        effects.burst(cellX(l.col), BEAM_Y, cellZ(l.row), bright(c), 18, 2.4, -0.4);
+      });
       if (!warnedColor) {
         warnedColor = true;
         const i = trace.lockColors.findIndex((c, j) => c !== 0 && !trace.locksLit[j]);
@@ -207,6 +243,8 @@ function setup(kit: Kit): Game {
     sound.play('gate');
     for (const s of shades.list) if (s.dying === 0) { s.dying = 0.001; burned += 1; }
     effects.flare(cellX(room.exit.col), cellZ(room.exit.row), 6);
+    effects.ringBurst(cellX(room.exit.col), 0.3, cellZ(room.exit.row), 2.2, GOLD, 60);
+    for (const l of room.locks) effects.burst(cellX(l.col), BEAM_Y + 0.3, cellZ(l.row), bright(l.color), 60, 4.2, 2.2);
     const left = rooms.length - solvedCount;
     const pace = extra === 0 ? 'In the fewest turns. ' : '';
     kit.hud.say(left === 0 ? `${pace}The last lock is open. Walk out through the gate.` : `${pace}Every lock is lit. The gate is open.`, 5);
@@ -217,6 +255,7 @@ function setup(kit: Kit): Game {
     roomIndex = index;
     room = rooms[index];
     view.build(room);
+    atmosphere.build(room, view.sun.position);
     settings = room.devices.map((d) => d.dir);
     history = [];
     gateOpen = false;
@@ -241,6 +280,7 @@ function setup(kit: Kit): Game {
     facing = Math.atan2(cx, cz);
     camPitch = 0.75;
     fade = 0;
+    effects.burst(cellX(room.lantern.col), BEAM_Y, cellZ(room.lantern.row), GOLD, 50, 3, 1.4);
     refreshHud();
   };
 
@@ -263,6 +303,7 @@ function setup(kit: Kit): Game {
     if (record) { history.push({ device, delta }); roomMoves += 1; totalMoves += 1; }
     view.devicePosition(device, scratch);
     effects.turned(scratch.x, scratch.z);
+    effects.burst(scratch.x, BEAM_Y + 0.4, scratch.z, GOLD, 14, 2.2, 1);
     sound.play(delta > 0 ? 'turn' : 'turnBack');
     retrace(true);
     refreshHud();
@@ -275,6 +316,9 @@ function setup(kit: Kit): Game {
     view.turnTo(last.device, settings[last.device]);
     roomMoves = Math.max(0, roomMoves - 1);
     undos += 1;
+    view.devicePosition(last.device, scratch);
+    effects.turned(scratch.x, scratch.z);
+    effects.burst(scratch.x, BEAM_Y + 0.4, scratch.z, COOL, 18, 1.8, 0.6);
     sound.play('undo');
     retrace(true);
     refreshHud();
@@ -288,6 +332,8 @@ function setup(kit: Kit): Game {
       settings[last.device] -= last.delta;
       view.turnTo(last.device, settings[last.device]);
       undos += 1;
+      view.devicePosition(last.device, scratch);
+      effects.burst(scratch.x, BEAM_Y + 0.4, scratch.z, COOL, 14, 1.8, 0.6);
     }
     roomMoves = 0;
     sound.play('undo');
@@ -343,6 +389,7 @@ function setup(kit: Kit): Game {
       hurt = 1;
       shake = kind === 'lurker' ? 0.35 : 0.22;
       sound.play('hurt');
+      effects.burst(player.x, 1.2, player.z, BLOOD, 22, 2.5, 0.4);
       if (oil > 0) kit.hud.say(kind === 'lurker' ? 'A lurker drank deep from the lamp.' : 'A shade drank from the lamp. Lead them through the beam.', 3);
       return true;
     },
@@ -350,6 +397,7 @@ function setup(kit: Kit): Game {
       burned += 1;
       score += kind === 'lurker' ? 60 : 25;
       sound.play('dispel');
+      effects.burst(at.x, BEAM_Y, at.z, kind === 'lurker' ? VIOLET : COOL, kind === 'lurker' ? 50 : 28, kind === 'lurker' ? 3.8 : 2.8, 1.2);
       // A lurker always leaves an ember; a wisp only when a flare caught it.
       if (kind === 'lurker' || byFlare) {
         effects.drop(at, kind === 'lurker' ? tuning.ember * 2.5 : tuning.ember);
@@ -363,6 +411,7 @@ function setup(kit: Kit): Game {
     if (options.length === 0) return false;
     const at = options[Math.floor(Math.random() * options.length)];
     shades.spawn(kind, cellX(at.col), cellZ(at.row), tuning.lurkerHp);
+    effects.burst(cellX(at.col), BEAM_Y, cellZ(at.row), SHADOW, kind === 'lurker' ? 34 : 20, 1.6, -0.2);
     return true;
   };
 
@@ -392,6 +441,7 @@ function setup(kit: Kit): Game {
     flareCool = 0.6;
     hurt = Math.max(hurt, 0);
     effects.flare(player.x, player.z, FLARE_RADIUS);
+    effects.ringBurst(player.x, BEAM_Y - 0.3, player.z, FLARE_RADIUS, GOLD, 56);
     sound.play('flare');
     const hit = shades.flare(player.x, player.z, FLARE_RADIUS, tuning.flareDamage, shadeEvents);
     if (hit.lurkers > 0) shake = Math.max(shake, 0.18);
@@ -418,6 +468,7 @@ function setup(kit: Kit): Game {
       { label: 'Flares, embers', value: `${flares}, ${embers}` },
       { label: 'Time', value: `${minutes}:${seconds < 10 ? '0' : ''}${seconds}` },
     ];
+    effects.burst(player.x, 1.4, player.z, won ? GOLD : SHADOW, 70, 3.5, 1.5);
     if (won) {
       kit.end({ won: true, title: 'Every lock is open', reason: 'The lantern light ran through all eight rooms and the vault stands open.', results });
     } else {
@@ -426,13 +477,16 @@ function setup(kit: Kit): Game {
   };
 
   // ---- the camera ------------------------------------------------------------
-  const placeCamera = (dt: number, snap: boolean) => {
-    focus.set(player.x, 1.1, player.z);
+  const placeCamera = (dt: number, snap: boolean, wide = false) => {
+    // On the title screen the view circles the whole room; in play it follows the keeper.
+    const dist = wide ? Math.max(room.cols, room.rows) * S * 0.62 + 5 : CAM_DIST;
+    if (wide) focus.set(view.center.x, 0.6, view.center.z);
+    else focus.set(player.x, 1.1, player.z);
     const cp = Math.cos(camPitch);
     scratch.set(
-      focus.x + Math.sin(camYaw) * cp * CAM_DIST,
-      focus.y + Math.sin(camPitch) * CAM_DIST,
-      focus.z + Math.cos(camYaw) * cp * CAM_DIST,
+      focus.x + Math.sin(camYaw) * cp * dist,
+      focus.y + Math.sin(camPitch) * dist,
+      focus.z + Math.cos(camYaw) * cp * dist,
     );
     if (snap) camera.position.copy(scratch);
     else camera.position.lerp(scratch, Math.min(1, dt * 10));
@@ -448,9 +502,27 @@ function setup(kit: Kit): Game {
   let composer: EffectComposer | null = null;
   const sized = new THREE.Vector2();
   let composedAt = '';
+  // If frames keep running slow (under about 30 a second for three seconds), drop
+  // the glow pass and draw straight to the screen: the game stays smooth on a weak GPU.
+  let lastFrame = 0;
+  let frameAvg = 1 / 60;
+  let slowFor = 0;
+  let plain = kit.quality === 'low';
   const render = (renderer: THREE.WebGLRenderer) => {
     renderer.toneMappingExposure = 1.1 * (0.15 + 0.85 * fade);
-    if (kit.quality === 'low') { renderer.render(scene, camera); return; }
+    const now = performance.now() / 1000;
+    if (lastFrame > 0) {
+      const step = now - lastFrame;
+      // A single long gap (a hidden tab, a pause) counts once and little.
+      frameAvg += (Math.min(0.25, step) - frameAvg) * 0.05;
+      slowFor = frameAvg > 1 / 28 ? slowFor + Math.min(1, step) : 0;
+      if (slowFor > 3 && !plain) {
+        plain = true;
+        console.info('Lantern Locks: frames are slow, drawing without the glow pass');
+      }
+    }
+    lastFrame = now;
+    if (plain) { renderer.render(scene, camera); return; }
     renderer.getDrawingBufferSize(sized);
     if (!composer) {
       const rt = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
@@ -585,12 +657,17 @@ function setup(kit: Kit): Game {
             surged = true;
             sound.play('surge');
             kit.hud.say('The vault wakes. Shades pour in. Hold the light!', 5);
+            effects.ringBurst(view.center.x, 0.4, view.center.z, 5, SHADOW, 80);
             const wave = Math.max(2, Math.round(3 * tuning.swarm));
             for (let i = 0; i < wave; i += 1) spawnAt(i < 2 ? 'lurker' : 'wisp', 7);
           }
         }
         seal = Math.min(1, seal + dt / sealNeed());
-        if (seal - sealTick >= 0.2) { sealTick = seal - (seal % 0.2); sound.play('seal'); }
+        if (seal - sealTick >= 0.2) {
+          sealTick = seal - (seal % 0.2);
+          sound.play('seal');
+          for (const l of room.locks) effects.burst(cellX(l.col), BEAM_Y + 0.5, cellZ(l.row), bright(l.color), 10, 1.2, 1.8);
+        }
         if (seal >= 1) solve();
       } else if (!gateOpen && seal > 0) {
         seal = Math.max(0, seal - dt * 0.25);
@@ -609,6 +686,7 @@ function setup(kit: Kit): Game {
         embers += 1;
         score += 15;
         sound.play('ember');
+        effects.burst(player.x, 1.3, player.z, GOLD, 20, 1.6, 1.8);
       }
       safe = Math.max(0, safe - dt);
       hurt = Math.max(0, hurt - dt * 2);
@@ -643,6 +721,7 @@ function setup(kit: Kit): Game {
       if (oil <= 0) { endRun(false); return; }
 
       view.update(dt, trace, gateOpen, seal);
+      atmosphere.update(dt, camera.position, focus);
       keeper.animate(dt, walkSpeed, oil, hurt);
       placeCamera(dt, false);
       sound.update(dt, { depth: solvedCount / 8, beam: Math.min(1, trace.segments.length / 8), danger, low: 1 - oil });
@@ -675,13 +754,15 @@ function setup(kit: Kit): Game {
       idleSpin += dt * 0.12;
       if (!over) {
         camYaw = idleSpin;
-        camPitch = 0.8;
+        camPitch = 0.62;
       }
       view.mark(-1, false);
       view.update(dt, trace, gateOpen, 0);
+      atmosphere.update(dt, camera.position, focus);
       effects.update(dt, player);
       keeper.animate(dt, 0, oil, 0);
-      placeCamera(dt, false);
+      placeCamera(dt, !idleSeen, !over);
+      idleSeen = true;
       sound.update(dt, { depth: solvedCount / 8, beam: Math.min(1, trace.segments.length / 8), danger: 0, low: 0 });
       fade = Math.min(1, fade + dt);
     },

@@ -120,14 +120,14 @@ export class RoomView {
     scene.add(this.group);
 
     // The moon through an open roof: the one light that casts shadows.
-    this.sun = new THREE.DirectionalLight(0x8fa4d8, 0.9);
+    this.sun = new THREE.DirectionalLight(0x9fb2e4, 1.25);
     this.sun.castShadow = kit.quality !== 'low';
     const map = kit.quality === 'high' ? 2048 : 1024;
     this.sun.shadow.mapSize.set(map, map);
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.03;
     this.group.add(this.sun, this.sun.target);
-    this.group.add(new THREE.HemisphereLight(0x51608f, 0x1a1420, 0.55));
+    this.group.add(new THREE.HemisphereLight(0x5a6a9c, 0x2a2030, 0.95));
 
     for (let i = 0; i < MAX_SEGMENTS; i += 1) {
       const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
@@ -606,4 +606,10 @@ export class RoomView {
   }
 
   beamCount(): number { return this.lastSegments; }
+
+  /** The wall stone, shared with the rubble outside this file. */
+  stoneMaterial(): THREE.MeshStandardMaterial { return this.mats.stone; }
+
+  /** The soft glow sprite texture. */
+  glowMap(): THREE.CanvasTexture { return this.glow; }
 }

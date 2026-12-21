@@ -122,6 +122,11 @@ export function createSound(kit: Kit): Sound {
 
   let chord = 0;
   let chordClock = 0;
+  // The music box: a slow phrase of bell notes over the pad, picked from the
+  // chord in play. It thins out when shades close in and the lamp runs low.
+  let bellClock = 2;
+  let phrase = 0;
+  const MELODY = [0, 2, 1, 3, 2, 0, 3, 1];
 
   const tone = (freq: number, at: number, length: number, level: number, type: OscillatorType, toFreq?: number, wetOnly?: boolean) => {
     const osc = ctx.createOscillator();
@@ -163,6 +168,18 @@ export function createSound(kit: Kit): Sound {
         chordClock = 0;
         chord = (chord + 1) % CHORDS.length;
         for (let i = 0; i < voices.length; i += 1) voices[i].frequency.setTargetAtTime(note(CHORDS[chord][i]), now, 1.4);
+      }
+      bellClock -= dt;
+      if (bellClock <= 0) {
+        const calm = Math.max(0, 1 - state.danger * 1.5);
+        bellClock = 1.6 + (phrase % 4 === 3 ? 2.4 : 0) + Math.random() * 0.8 + state.danger * 2;
+        if (calm > 0.1) {
+          const n = CHORDS[chord][MELODY[phrase % MELODY.length]] + 24 + (phrase % 8 > 5 ? 12 : 0);
+          const level = (0.018 + state.depth * 0.012) * calm;
+          tone(note(n), now + 0.01, 2.6, level, 'sine', undefined, false);
+          tone(note(n + 12), now + 0.01, 1.2, level * 0.35, 'sine', undefined, true);
+        }
+        phrase += 1;
       }
       padFilter.frequency.setTargetAtTime(420 + state.depth * 900 + state.beam * 500, now, 0.5);
       humGain.gain.setTargetAtTime(0.012 + state.beam * 0.05, now, 0.3);
