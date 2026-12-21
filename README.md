@@ -8,7 +8,7 @@ One kit serves every kind of game. The brief of each job says which kind it is b
 (an adventure, an arcade game, a joke game, a puzzle, a calm place, or whatever its
 creator described) and with that how long a run is, how it ends and what it is scored on.
 
-The game in `src/game` is **Lantern Locks** (stage 1 of 3: the world and the core loop).
+The game in `src/game` is **Lantern Locks** (stage 2 of 3: depth, on top of stage 1's world and core loop).
 See [Lantern Locks](#lantern-locks) below for how it plays, how to preview it and what was checked.
 
 ## Run it
@@ -79,6 +79,47 @@ crystal. Once every lock in a room is lit at the same moment, the gate opens.
 Walk through it to enter the next room. Leaving the eighth room wins the run.
 There is no clock, and any turn can be undone.
 
+### Stage 2: depth
+
+Several mechanics now work on each other:
+
+1. **The beam puzzle** (stage 1). Lighting every lock no longer opens the gate
+   on its own: it starts the **seal**.
+2. **The seal.** With every lock lit, the Seal meter fills. It takes 1 s in room 1
+   and 0.45 s more for each room after, so 4.15 s in room 8 on Fair. If the light
+   breaks, the seal drains back at a quarter a second. The gate opens when it is
+   full. Shades spawn 1.5 times as fast while it fills.
+3. **Lurkers eclipse the beam.** A lurker (from room 4) away from the keeper flies
+   to the nearest beam and sits in it, and the beam ends at the lurker. Locks,
+   eyes and doors past it go dark (`traceRoom(..., blocks)` and `struck` in
+   `beam.ts`). The light burns a lurker only slowly (2.6 s on Fair). Wisps still
+   burn the moment they touch a beam. Near the keeper a lurker circles, then lunges.
+4. **Flare** (Shift, B, or the Flare button) spends oil (14% on Fair) to throw a
+   4.4 m ring of light. It burns every wisp in reach, takes 1.4 s of life from a
+   lurker, and throws it out of the beam, stunned for 1.8 s. It is a
+   risk-for-reward move, because oil is also your health.
+5. **Embers.** A lurker always leaves an ember, and a wisp leaves one only when
+   a flare caught it. Walk into an ember to refill the lamp, so letting shades
+   come close before you flare pays the oil back.
+
+**The run.** Room 1 teaches turning and the seal, with no shades. Room 2 brings
+the first shade, with the lessons on the flare and embers. Room 4 brings
+lurkers. Later rooms bring more shades, more lurkers, faster shades (+8% a room)
+and more oil burned in the dark (+5% a room). The peak is room 8: when its seal
+starts filling, the vault wakes and a surge of 2 lurkers plus wisps arrives
+while you hold the longest seal. Leaving room 8 wins the run.
+
+**Danger** (the `difficulty` option on the title screen):
+
+| | Fair (default) | Calm | Grim |
+| --- | --- | --- | --- |
+| Lamp empties in the dark (room 1) | 95 s | 115 s | 80 s |
+| Shade numbers and spawn rate | x1 | x0.6 | x1.4 |
+| Seal time | x1 | x0.7 | x1.3 |
+| Flare cost | 14% | 10% | 18% |
+| Lurker life in light, damage per flare | 2.6 s, 1.4 | 1.8 s, 2 | 3.4 s, 1.2 |
+| Shade speed | x1 | x0.85 | x1.15 |
+
 What works against you is the lamp. Its oil (the health meter) burns down while
 you stand in the dark. From room 2, shades drift in to drink it, and from room 4
 larger lurkers that circle and lunge join them. Standing in the beam refills the
@@ -93,6 +134,7 @@ dry in 95 seconds (110 with Shades set to Few) and loses.
 | Turn it back | G or right click | Back | Left trigger |
 | Undo the last turn | E | Undo | X |
 | Undo every turn in the room | Space | Reset | A |
+| Flare (spend oil, burn shades near you) | Shift | Flare | B |
 
 Files in `src/game`:
 
@@ -101,7 +143,8 @@ Files in `src/game`:
   `fewestTurns`, which finds a room's minimum number of turns.
 - `roomview.ts`: the 3D room and the beam.
 - `keeper.ts`: the player.
-- `shades.ts`: the shades and lurkers.
+- `shades.ts`: wisps, and lurkers that seek and swallow the beam.
+- `effects.ts`: the flare ring, embers and the turn pulse.
 - `audio.ts`: all sound, generated with Web Audio.
 - `textures.ts`: canvas textures.
 - `overlay.ts` and `hudroom.ts`: the device prompt on the HUD canvas.
@@ -109,7 +152,7 @@ Files in `src/game`:
 
 Score per room: 500 for opening it, plus 100 for each room already behind you,
 plus up to 400 for using the fewest turns (minus 50 per extra turn), plus up to
-200 for the oil left. Each burned shade adds 25, and each lurker 60.
+200 for the oil left. Each burned shade adds 25, each lurker 60, each ember 15.
 `snapshot().progress` is rooms opened out of 8.
 
 ### Install, preview, rebuild
@@ -124,6 +167,41 @@ npx vite preview  # serve the built dist/ locally
 `dist/` is committed (forced past `.gitignore`). It is built with `base: './'`, so
 every asset URL is relative and the folder works from any static host or gateway
 subpath. The publisher rebuilds the game from `src/game` itself.
+
+### Validation (stage 2)
+
+These were run on this machine against the final source.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Typecheck | `npx tsc --noEmit -p .` | exit 0 |
+| Production build | `npm run build` | `source check: src/game is clean (12 files)`, then Vite built `dist/` (JS 782 kB, 213 kB gzip) |
+| Mechanics, unit | scratch harness: headless Chromium 161 (Playwright, SwiftShader) imports `src/game` with a mock kit | A lurker cell in room 1's solved path leaves it unsolved, and `struck` names that cell. A lurker 6 cells off a beam blocked it after 1.17 s and burned away at 3.77 s. A flare burned a wisp 2 m away, cut a lurker 3 m away from 2.6 to 1.2 life (stun 1.8 s), and left a wisp 28 m away alone |
+| Flare cost | same harness | oil 1.0 to 0.859 after one flare on Fair |
+| Difficulty | same harness, no input | lamp out at 95 s (Fair), 115 s (Calm), 80 s (Grim) |
+| Full runs by a bot | same harness: the bot knows each room's solution, walks to each device, turns it, waits for the seal, flares only at eclipses, never dodges or gathers embers | **Fair: won** in 103.7 s of game time, score 11642. **Calm: won** in 90.1 s. **Grim: lost in room 8** during the surge, after clearing rooms 1 to 7 |
+| Console | same runs | no errors. The only warning was "AudioContext was not allowed to start" (no user gesture in the harness) |
+| Design probe | `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste` | 14 of 16. A new layout fail (the third difficulty choice cut at 320 wide) was fixed with short labels (Fair, Calm, Grim) and the option label Danger. The 2 fails left, casing and tracking, come from the kit's protected `shell.css` |
+
+**Run length.** The bot needs no thinking time. A good player who spends 15 to
+40 s thinking in each room takes about 3.5 to 7 minutes. That figure is an
+estimate: no human played the run.
+
+Limitations: the bot used a mock kit with fixed 1/30 s steps. The kit's DOM HUD,
+touch buttons and gamepad were not driven, and no physical phone or screen
+reader was used. The bot did not win on Grim. Harness screenshots (the flare
+ring, the last room's seal with edge chevrons and the prompt) were checked by eye.
+
+**Better Interface review, stage 2:** Accessibility: **fixed.** A bite used to
+shake the camera and flash red with reduced motion on. Now there is no shake and
+a steady faint tint (`drawEdges`, `src/game/overlay.ts`), the flare light is
+dimmer and embers do not bob (`src/game/effects.ts`). Shade chevrons differ in
+size as well as colour. Layout: **fixed.** The difficulty control was cut at 320
+wide (`src/game/index.ts` options). Overlays are clipped by `keepClear`.
+Writing: each lesson shows once, when it applies, naming the control for the
+current device (`teach`, `index.ts`). Typography: no new text styles. Colors:
+new tokens are in DESIGN.md; HUD-canvas contrast over the moving scene was not
+measured. UI: no new panels; the seal and score use the kit's meter and counter.
 
 ### Validation (stage 1)
 

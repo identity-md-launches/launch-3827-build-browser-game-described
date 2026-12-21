@@ -505,7 +505,7 @@ export class RoomView {
     return out;
   }
 
-  update(dt: number, trace: Trace, gateOpen: boolean): void {
+  update(dt: number, trace: Trace, gateOpen: boolean, seal = 0): void {
     this.time += dt;
     const t = this.time;
     for (const v of this.devices) {
@@ -517,7 +517,7 @@ export class RoomView {
       l.glow += ((lit ? 1 : 0) - l.glow) * Math.min(1, dt * 5);
       l.open += ((gateOpen ? 1 : 0) - l.open) * Math.min(1, dt * 3);
       l.gem.emissiveIntensity = 0.25 + l.glow * 3.2 + (trace.lockColors[i] && !trace.locksLit[i] ? 0.4 + Math.sin(t * 20) * 0.3 : 0);
-      l.light.intensity = l.glow * 9;
+      l.light.intensity = l.glow * 9 + (gateOpen ? 0 : seal * 10 * (0.75 + Math.sin(t * (8 + seal * 14)) * 0.25));
       l.shackle.position.y = 0.42 + l.open * 0.3;
       l.shackle.rotation.y = l.open * 1.2;
     });
@@ -535,7 +535,7 @@ export class RoomView {
       this.gateBars.position.y = this.gateOpen * 3.2;
       this.gateBars.visible = this.gateOpen < 0.98;
     }
-    if (this.gateGlow) this.gateGlow.opacity = 0.02 + this.gateOpen * 0.4 + Math.sin(t * 2) * 0.04 * this.gateOpen;
+    if (this.gateGlow) this.gateGlow.opacity = 0.02 + Math.max(this.gateOpen * 0.4, gateOpen ? 0 : seal * 0.3) + Math.sin(t * 2) * 0.04 * this.gateOpen;
 
     // The lantern breathes.
     this.flicker = Math.sin(t * 7.3) * 0.5 + Math.sin(t * 13.1) * 0.3 + Math.sin(t * 2.1) * 0.2;

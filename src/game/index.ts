@@ -8,6 +8,14 @@
 // lamp's oil, which burns down in the dark, and the shades that seep in to drink
 // it: standing in the beam refills the lamp, and any beam burns a shade away.
 //
+// Stage 2 adds what makes a run: once every lock is lit, the seal must fill
+// while the light holds (longer in each room); lurkers make for the beam and
+// swallow it, so the locks go dark until they are burned or driven off; the
+// keeper can spend oil on a flare that burns wisps and throws lurkers back; and
+// burned shades leave embers that refill the lamp. The last room wakes the
+// vault: a surge of shades comes while its seal fills. A difficulty option sets
+// the burn of the oil, the swarm, the seal, the flare's cost and the lurkers.
+//
 // This file is the rules of the run. The rooms are in rooms.ts, the light in
 // beam.ts, the 3D room in roomview.ts, the keeper in keeper.ts, the shades in
 // shades.ts, the sound in audio.ts and the HUD prompt in overlay.ts.
@@ -23,7 +31,8 @@ import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platf
 import { createSound } from './audio';
 import { cellAt, fewestTurns, parseRoom, traceRoom, type Room, type Trace } from './beam';
 import { buildKeeper } from './keeper';
-import { clearOverlay, drawOverlay, type Prompt } from './overlay';
+import { Effects } from './effects';
+import { clearOverlay, drawOverlay, type Mark, type OverlayFx, type Prompt } from './overlay';
 import { ROOMS } from './rooms';
 import { BEAM_Y, RoomView, S, cellX, cellZ } from './roomview';
 import { Shades, distToSegment, type ShadeKind } from './shades';
@@ -34,7 +43,42 @@ const REACH = 3.3;
 const CAM_DIST = 8.5;
 const REFILL = 0.09;
 
+const FLARE_RADIUS = 4.4;
+
 interface Move { device: number; delta: number }
+
+/** What the difficulty option changes. */
+interface Tuning {
+  /** Oil burned a second in the dark, in the first room. */
+  drain: number;
+  /** How many shades and how often. */
+  swarm: number;
+  /** How long the seal takes to fill, times the room's own. */
+  seal: number;
+  /** Oil a flare costs. */
+  flareCost: number;
+  /** A lurker's life: seconds in the light. */
+  lurkerHp: number;
+  /** What a flare takes from a lurker. */
+  flareDamage: number;
+  /** How fast the shades move, times the room's own. */
+  speed: number;
+  /** Oil in the ember a flared wisp leaves; a lurker leaves 2.5 times this. */
+  ember: number;
+}
+
+const TUNING = new Map<string, Tuning>([
+  ['steady', { drain: 1 / 95, swarm: 1, seal: 1, flareCost: 0.14, lurkerHp: 2.6, flareDamage: 1.4, speed: 1, ember: 0.06 }],
+  ['gentle', { drain: 1 / 115, swarm: 0.6, seal: 0.7, flareCost: 0.1, lurkerHp: 1.8, flareDamage: 2, speed: 0.85, ember: 0.08 }],
+  ['harrowing', { drain: 1 / 80, swarm: 1.4, seal: 1.3, flareCost: 0.18, lurkerHp: 3.4, flareDamage: 1.2, speed: 1.15, ember: 0.05 }],
+]);
+const STEADY: Tuning = { drain: 1 / 95, swarm: 1, seal: 1, flareCost: 0.14, lurkerHp: 2.6, flareDamage: 1.4, speed: 1, ember: 0.06 };
+
+function flareKey(device: InputState['device']): string {
+  if (device === 'touch') return 'Flare';
+  if (device === 'gamepad') return 'B';
+  return 'Shift';
+}
 
 const COLOR_WORD: Record<number, string> = { 7: 'white', 1: 'red', 2: 'green', 4: 'blue' };
 
@@ -57,6 +101,7 @@ function setup(kit: Kit): Game {
   const keeper = buildKeeper(kit);
   scene.add(keeper.group);
   const shades = new Shades(scene);
+  const effects = new Effects(kit, scene);
   const sound = createSound(kit);
 
   // ---- the run -------------------------------------------------------------
@@ -89,8 +134,23 @@ function setup(kit: Kit): Game {
   let fade = 1;
   let stepClock = 0;
   let over = false;
-  let drain = 1 / 95;
-  let swarm = 1;
+  let tuning: Tuning = STEADY;
+  let seal = 0;
+  let sealTick = 0;
+  let blocks = new Set<number>();
+  let nextBlocks = new Set<number>();
+  let blockKey = '';
+  let flareCool = 0;
+  let shake = 0;
+  let flares = 0;
+  let embers = 0;
+  let surged = false;
+  let device: InputState['device'] = 'keyboard';
+  const taught = new Set<string>();
+  let lastObjective = '';
+  let lastScore = -1;
+  const marks: Mark[] = [];
+  const overlayFx: OverlayFx = { hurt: 0, low: 0, marks };
   let warnedColor = false;
   let inBeam = false;
   let lowWarned = false;
@@ -101,8 +161,12 @@ function setup(kit: Kit): Game {
 
   const retrace = (announce: boolean) => {
     const before = trace;
-    trace = traceRoom(room, settings.map((_, i) => logical(i)));
+    trace = traceRoom(room, settings.map((_, i) => logical(i)), blocks);
     if (!announce) return;
+    if (trace.struck.length > before.struck.length) {
+      sound.play('eclipse');
+      teach('eclipse', `A lurker is swallowing the beam. Flare (${flareKey(device)}) to throw it out, or let the light burn it.`, 6);
+    }
     let newLock = false;
     trace.locksLit.forEach((lit, i) => { if (lit && !before.locksLit[i]) newLock = true; });
     if (newLock && !trace.allLit) sound.play('lock');
@@ -118,8 +182,16 @@ function setup(kit: Kit): Game {
         kit.hud.say(`That lock wants ${want} light, and nothing else.`, 4);
       }
     }
-    if (trace.allLit && !gateOpen) solve();
   };
+
+  /** A message the run shows once, the first time it applies. */
+  const teach = (key: string, text: string, seconds: number) => {
+    if (taught.has(key)) return;
+    taught.add(key);
+    kit.hud.say(text, seconds);
+  };
+
+  const sealNeed = (): number => (1 + roomIndex * 0.45) * tuning.seal;
 
   const solve = () => {
     gateOpen = true;
@@ -129,9 +201,12 @@ function setup(kit: Kit): Game {
     const bonus = extra === 0 ? 400 : Math.max(0, 400 - extra * 50);
     score += 500 + roomIndex * 100 + bonus + Math.round(oil * 200);
     oil = 1;
+    seal = 1;
+    kit.hud.meter('seal', 'Seal', null);
     sound.play('solved');
     sound.play('gate');
     for (const s of shades.list) if (s.dying === 0) { s.dying = 0.001; burned += 1; }
+    effects.flare(cellX(room.exit.col), cellZ(room.exit.row), 6);
     const left = rooms.length - solvedCount;
     const pace = extra === 0 ? 'In the fewest turns. ' : '';
     kit.hud.say(left === 0 ? `${pace}The last lock is open. Walk out through the gate.` : `${pace}Every lock is lit. The gate is open.`, 5);
@@ -149,9 +224,16 @@ function setup(kit: Kit): Game {
     roomMoves = 0;
     roomTime = 0;
     spawnIn = 7;
+    seal = 0;
+    sealTick = 0;
+    surged = false;
+    blocks = new Set<number>();
+    blockKey = '';
     shades.clear();
+    effects.clear();
+    kit.hud.meter('seal', 'Seal', null);
     for (let i = 0; i < room.devices.length; i += 1) view.turnTo(i, settings[i]);
-    trace = traceRoom(room, settings.map((_, i) => logical(i)));
+    trace = traceRoom(room, settings.map((_, i) => logical(i)), blocks);
     player.set(cellX(room.start.col), 0, cellZ(room.start.row));
     const cx = (room.cols * S) / 2 - player.x;
     const cz = (room.rows * S) / 2 - player.z;
@@ -164,17 +246,23 @@ function setup(kit: Kit): Game {
 
   const refreshHud = () => {
     const name = room.plan.name;
-    kit.hud.objective(gateOpen
-      ? `Room ${roomIndex + 1} of 8, ${name}: the gate is open, walk through`
-      : `Room ${roomIndex + 1} of 8, ${name}: light ${lockWords(room)}`);
+    let text = `Room ${roomIndex + 1} of 8, ${name}: light ${lockWords(room)}`;
+    if (gateOpen) text = `Room ${roomIndex + 1} of 8, ${name}: the gate is open, walk through`;
+    else if (trace.allLit) text = `Room ${roomIndex + 1} of 8: hold the light while the seal fills`;
+    else if (seal > 0) text = `Room ${roomIndex + 1} of 8: the light broke, light ${lockWords(room)} again`;
+    if (text !== lastObjective) { lastObjective = text; kit.hud.objective(text); }
     kit.hud.counter('room', 'Room', `${roomIndex + 1}/8`);
     kit.hud.counter('moves', 'Turns', `${roomMoves} (best ${pars[roomIndex]})`);
+    const shown = Math.max(0, Math.round(score));
+    if (shown !== lastScore) { lastScore = shown; kit.hud.counter('score', 'Score', `${shown}`); }
   };
 
   const turn = (device: number, delta: number, record: boolean) => {
     settings[device] += delta;
     view.turnTo(device, settings[device]);
     if (record) { history.push({ device, delta }); roomMoves += 1; totalMoves += 1; }
+    view.devicePosition(device, scratch);
+    effects.turned(scratch.x, scratch.z);
     sound.play(delta > 0 ? 'turn' : 'turnBack');
     retrace(true);
     refreshHud();
@@ -193,7 +281,7 @@ function setup(kit: Kit): Game {
   };
 
   const resetRoom = () => {
-    if (history.length === 0) { sound.play('deny'); return; }
+    if (history.length === 0) { sound.play('deny'); kit.hud.say('No turns to reset in this room.', 2); return; }
     while (history.length > 0) {
       const last = history.pop();
       if (!last) break;
@@ -209,6 +297,15 @@ function setup(kit: Kit): Game {
   };
 
   // ---- movement ------------------------------------------------------------
+  /** True if the keeper's footprint now overlaps this cell (so a door shutting on them does not trap them). */
+  const standingIn = (row: number, col: number): boolean => {
+    const c0 = Math.floor((player.x - RADIUS) / S);
+    const c1 = Math.floor((player.x + RADIUS) / S);
+    const r0 = Math.floor((player.z - RADIUS) / S);
+    const r1 = Math.floor((player.z + RADIUS) / S);
+    return row >= r0 && row <= r1 && col >= c0 && col <= c1;
+  };
+
   const blocked = (x: number, z: number): boolean => {
     const c0 = Math.floor((x - RADIUS) / S);
     const c1 = Math.floor((x + RADIUS) / S);
@@ -219,7 +316,7 @@ function setup(kit: Kit): Game {
         const cell = cellAt(room, r, c);
         if (!cell || cell.kind === 'wall') return true;
         if (cell.kind === 'exit' && !gateOpen) return true;
-        if (cell.kind === 'door' && !trace.doorsOpen) return true;
+        if (cell.kind === 'door' && !trace.doorsOpen && !standingIn(r, c)) return true;
       }
     }
     // Furniture: a round footprint in the middle of its cell.
@@ -244,28 +341,61 @@ function setup(kit: Kit): Game {
       oil = Math.max(0, oil - (kind === 'lurker' ? 0.3 : 0.18));
       safe = 1;
       hurt = 1;
+      shake = kind === 'lurker' ? 0.35 : 0.22;
       sound.play('hurt');
       if (oil > 0) kit.hud.say(kind === 'lurker' ? 'A lurker drank deep from the lamp.' : 'A shade drank from the lamp. Lead them through the beam.', 3);
       return true;
     },
-    dispelled(kind: ShadeKind) {
+    dispelled(kind: ShadeKind, at: THREE.Vector3, byFlare: boolean) {
       burned += 1;
       score += kind === 'lurker' ? 60 : 25;
       sound.play('dispel');
+      // A lurker always leaves an ember; a wisp only when a flare caught it.
+      if (kind === 'lurker' || byFlare) {
+        effects.drop(at, kind === 'lurker' ? tuning.ember * 2.5 : tuning.ember);
+        teach('ember', 'Burned shades leave embers. Walk into them to refill the lamp.', 4);
+      }
     },
   };
 
-  const spawnShade = () => {
-    const level = roomIndex;
-    const most = Math.max(1, Math.round((1 + Math.floor(level / 2)) * swarm));
-    if (shades.alive() >= most) return;
-    const options = room.cells.filter((c) => c.kind === 'floor' && Math.hypot(cellX(c.col) - player.x, cellZ(c.row) - player.z) > 9);
-    if (options.length === 0) return;
+  const spawnAt = (kind: ShadeKind, far: number): boolean => {
+    const options = room.cells.filter((c) => c.kind === 'floor' && Math.hypot(cellX(c.col) - player.x, cellZ(c.row) - player.z) > far);
+    if (options.length === 0) return false;
     const at = options[Math.floor(Math.random() * options.length)];
-    const kind: ShadeKind = level >= 3 && Math.random() < 0.35 ? 'lurker' : 'wisp';
-    shades.spawn(kind, cellX(at.col), cellZ(at.row));
+    shades.spawn(kind, cellX(at.col), cellZ(at.row), tuning.lurkerHp);
+    return true;
+  };
+
+  const spawnShade = (sealing: boolean) => {
+    const level = roomIndex;
+    const most = Math.max(1, Math.round((1 + Math.floor(level / 2) + (sealing ? 1 : 0)) * tuning.swarm));
+    if (shades.alive() >= most) return;
+    // The first lurker of a room comes early, so the player meets it before the seal.
+    const lurkers = shades.count('lurker');
+    const chance = level >= 6 ? 0.45 : 0.35;
+    const kind: ShadeKind = level >= 3 && lurkers < 2 && (Math.random() < chance || (lurkers === 0 && roomTime > 8)) ? 'lurker' : 'wisp';
+    if (!spawnAt(kind, 9)) return;
     sound.play('shade');
-    if (level === 1 && burned === 0 && shades.alive() === 1) kit.hud.say('A shade. It wants your lamp oil. Any beam it touches burns it away.', 5);
+    if (kind === 'wisp') teach('wisp', `A shade. It drinks lamp oil. Lead it through the beam, or Flare (${flareKey(device)}) to burn it: a flare costs oil.`, 6);
+    else teach('lurker', 'A lurker. It hungers for the beam, and the light burns it only slowly.', 5);
+  };
+
+  const flare = () => {
+    if (flareCool > 0) return;
+    if (oil <= tuning.flareCost + 0.03) {
+      sound.play('deny');
+      kit.hud.say('Too little oil to flare. Stand in the beam to fill the lamp.', 2.5);
+      return;
+    }
+    oil -= tuning.flareCost;
+    flares += 1;
+    flareCool = 0.6;
+    hurt = Math.max(hurt, 0);
+    effects.flare(player.x, player.z, FLARE_RADIUS);
+    sound.play('flare');
+    const hit = shades.flare(player.x, player.z, FLARE_RADIUS, tuning.flareDamage, shadeEvents);
+    if (hit.lurkers > 0) shake = Math.max(shake, 0.18);
+    if (hit.wisps === 0 && hit.lurkers === 0) teach('miss', 'The flare reaches about two strides. Let shades come close first.', 3);
   };
 
   const keysFor = (input: InputState): string => {
@@ -284,8 +414,8 @@ function setup(kit: Kit): Game {
     const results = [
       { label: 'Rooms opened', value: `${solvedCount} of 8` },
       { label: 'Turns made', value: `${totalMoves}` },
-      { label: 'Turns undone', value: `${undos}` },
       { label: 'Shades burned', value: `${burned}` },
+      { label: 'Flares, embers', value: `${flares}, ${embers}` },
       { label: 'Time', value: `${minutes}:${seconds < 10 ? '0' : ''}${seconds}` },
     ];
     if (won) {
@@ -307,6 +437,11 @@ function setup(kit: Kit): Game {
     if (snap) camera.position.copy(scratch);
     else camera.position.lerp(scratch, Math.min(1, dt * 10));
     camera.lookAt(focus);
+    // A short shake when a shade bites; none with reduced motion.
+    if (shake > 0 && !kit.reducedMotion) {
+      camera.position.x += (Math.random() - 0.5) * shake;
+      camera.position.y += (Math.random() - 0.5) * shake;
+    }
   };
 
   // ---- drawing, with a glow on everything bright -----------------------------
@@ -338,10 +473,15 @@ function setup(kit: Kit): Game {
     camera,
     render,
     start(options: RunOptions) {
-      const many = options.shades !== 'few';
-      swarm = many ? 1 : 0.6;
-      drain = many ? 1 / 95 : 1 / 110;
+      tuning = TUNING.get(options.difficulty ?? 'steady') ?? STEADY;
       score = 0;
+      flares = 0;
+      embers = 0;
+      flareCool = 0;
+      shake = 0;
+      taught.clear();
+      lastObjective = '';
+      lastScore = -1;
       solvedCount = 0;
       totalMoves = 0;
       undos = 0;
@@ -361,6 +501,7 @@ function setup(kit: Kit): Game {
     },
     update(dt: number, input: InputState) {
       if (over) return;
+      device = input.device;
       time += dt;
       roomTime += dt;
       fade = Math.min(1, fade + dt * 1.4);
@@ -420,25 +561,75 @@ function setup(kit: Kit): Game {
       }
       if (input.pressed('use')) undo();
       if (input.pressed('jump')) resetRoom();
+      flareCool = Math.max(0, flareCool - dt);
+      if (input.pressed('dash')) flare();
 
-      // Oil: it burns down in the dark, and the beam fills it again.
+      // Lurkers standing in the light swallow it: trace again when they move between cells.
+      shades.blockers(room.cols, nextBlocks);
+      const key = Array.from(nextBlocks).sort((a, b) => a - b).join(',');
+      if (key !== blockKey) {
+        blockKey = key;
+        const swap = blocks;
+        blocks = nextBlocks;
+        nextBlocks = swap;
+        retrace(true);
+        refreshHud();
+      }
+
+      // The seal: with every lock lit, it fills while the light holds, and drains when it breaks.
+      const sealing = trace.allLit && !gateOpen;
+      if (sealing) {
+        if (seal === 0) {
+          teach('seal', 'Every lock is lit. Hold the light while the seal fills.', 4);
+          if (roomIndex === rooms.length - 1 && !surged) {
+            surged = true;
+            sound.play('surge');
+            kit.hud.say('The vault wakes. Shades pour in. Hold the light!', 5);
+            const wave = Math.max(2, Math.round(3 * tuning.swarm));
+            for (let i = 0; i < wave; i += 1) spawnAt(i < 2 ? 'lurker' : 'wisp', 7);
+          }
+        }
+        seal = Math.min(1, seal + dt / sealNeed());
+        if (seal - sealTick >= 0.2) { sealTick = seal - (seal % 0.2); sound.play('seal'); }
+        if (seal >= 1) solve();
+      } else if (!gateOpen && seal > 0) {
+        seal = Math.max(0, seal - dt * 0.25);
+        sealTick = Math.min(sealTick, seal);
+      }
+      if (!gateOpen) kit.hud.meter('seal', 'Seal', seal > 0 ? seal : null);
+      refreshHud();
+
+      // Oil: it burns down in the dark, and the beam fills it again. Deeper rooms burn faster.
       inBeam = trace.segments.some((s) => distToSegment(player.x, player.z, s.x0 * S, s.z0 * S, s.x1 * S, s.z1 * S) < 0.9);
       if (inBeam) oil = Math.min(1, oil + REFILL * dt);
-      else if (!gateOpen) oil = Math.max(0, oil - drain * dt);
+      else if (!gateOpen) oil = Math.max(0, oil - tuning.drain * (1 + roomIndex * 0.05) * dt);
+      const gathered = effects.update(dt, player);
+      if (gathered > 0) {
+        oil = Math.min(1, oil + gathered);
+        embers += 1;
+        score += 15;
+        sound.play('ember');
+      }
       safe = Math.max(0, safe - dt);
       hurt = Math.max(0, hurt - dt * 2);
+      shake = Math.max(0, shake - dt * 1.2);
       if (oil < 0.3 && !lowWarned) { lowWarned = true; kit.hud.say('The lamp is low. Stand in the beam to fill it.', 4); }
       if (oil > 0.5) lowWarned = false;
 
       // Shades.
       if (!gateOpen && roomIndex >= 1) {
-        spawnIn -= dt;
+        spawnIn -= dt * (sealing ? 1.5 : 1);
         if (spawnIn <= 0) {
-          spawnIn = Math.max(4.5, 11 - roomIndex * 0.9) / swarm;
-          spawnShade();
+          spawnIn = Math.max(4, 11 - roomIndex * 0.9) / tuning.swarm;
+          spawnShade(sealing);
         }
       }
-      const danger = shades.update(dt, player, trace.segments, 1.15 + roomIndex * 0.08, shadeEvents);
+      const danger = shades.update(dt, player, trace.segments, {
+        speed: (1.15 + roomIndex * 0.08) * tuning.speed,
+        cols: room.cols,
+        struck: trace.struck,
+        sealing,
+      }, shadeEvents);
 
       // Walk out through an open gate.
       if (gateOpen && Math.hypot(player.x - cellX(room.exit.col), player.z - cellZ(room.exit.row)) < S * 0.5) {
@@ -451,7 +642,7 @@ function setup(kit: Kit): Game {
 
       if (oil <= 0) { endRun(false); return; }
 
-      view.update(dt, trace, gateOpen);
+      view.update(dt, trace, gateOpen, seal);
       keeper.animate(dt, walkSpeed, oil, hurt);
       placeCamera(dt, false);
       sound.update(dt, { depth: solvedCount / 8, beam: Math.min(1, trace.segments.length / 8), danger, low: 1 - oil });
@@ -469,7 +660,16 @@ function setup(kit: Kit): Game {
         prompt.keys = keysFor(input);
         prompt.visible = scratch.z < 1;
       } else prompt.visible = false;
-      drawOverlay(kit, prompt);
+      // Marks at the edge of the view for shades out of sight.
+      marks.length = 0;
+      const layout = kit.hud.layout();
+      shades.each((kind, pos) => {
+        scratch.set(pos.x, BEAM_Y, pos.z).project(camera);
+        marks.push({ x: (scratch.x * 0.5 + 0.5) * layout.width, y: (-scratch.y * 0.5 + 0.5) * layout.height, behind: scratch.z > 1, lurker: kind === 'lurker' });
+      });
+      overlayFx.hurt = hurt;
+      overlayFx.low = oil < 0.33 ? (0.33 - oil) / 0.33 : 0;
+      drawOverlay(kit, prompt, overlayFx);
     },
     idle(dt: number) {
       idleSpin += dt * 0.12;
@@ -478,7 +678,8 @@ function setup(kit: Kit): Game {
         camPitch = 0.8;
       }
       view.mark(-1, false);
-      view.update(dt, trace, gateOpen);
+      view.update(dt, trace, gateOpen, 0);
+      effects.update(dt, player);
       keeper.animate(dt, 0, oil, 0);
       placeCamera(dt, false);
       sound.update(dt, { depth: solvedCount / 8, beam: Math.min(1, trace.segments.length / 8), danger: 0, low: 0 });
@@ -499,6 +700,14 @@ function setup(kit: Kit): Game {
           shadesBurned: burned,
           beamSegments: trace.segments.length,
           inBeam: inBeam ? 1 : 0,
+          seal: Math.round(seal * 100),
+          sealSeconds: Math.round(sealNeed() * 10) / 10,
+          flareCost: Math.round(tuning.flareCost * 100),
+          flares,
+          embers,
+          lurkers: shades.count('lurker'),
+          wisps: shades.count('wisp'),
+          eclipsed: trace.struck.length,
         },
       };
     },
@@ -509,11 +718,11 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Lantern Locks',
   tagline: 'Bend the light. Open every lock.',
-  briefing: 'Eight sealed rooms, one lantern in each. Turn mirrors and prisms until the beam lights every lock. No clock, and any turn can be undone, but your lamp burns low in the dark: stand in the beam to refill it.',
+  briefing: 'Eight sealed rooms, one lantern in each. Turn mirrors and prisms until the beam lights every lock, then hold it while the seal fills. Any turn can be undone. Your lamp burns low in the dark: stand in the beam to refill it.',
   theme: { accent: '#ffc46b', ink: '#f4ecdf', surface: '#14121f' },
-  actions: { primary: 'Turn', secondary: 'Back', use: 'Undo', jump: 'Reset' },
+  actions: { primary: 'Turn', secondary: 'Back', use: 'Undo', jump: 'Reset', dash: 'Flare' },
   options: [
-    { id: 'shades', label: 'Shades', choices: [{ id: 'many', label: 'Restless' }, { id: 'few', label: 'Few' }] },
+    { id: 'difficulty', label: 'Danger', choices: [{ id: 'steady', label: 'Fair' }, { id: 'gentle', label: 'Calm' }, { id: 'harrowing', label: 'Grim' }] },
   ],
   setup,
 };

@@ -6,7 +6,8 @@
 import type { Kit } from '../platform/kit/types';
 
 export type SoundName = 'turn' | 'turnBack' | 'undo' | 'deny' | 'lock' | 'wrong' | 'solved' | 'gate' | 'door' | 'eye'
-  | 'hurt' | 'dispel' | 'step' | 'win' | 'lose' | 'enter' | 'shade';
+  | 'hurt' | 'dispel' | 'step' | 'win' | 'lose' | 'enter' | 'shade'
+  | 'flare' | 'eclipse' | 'ember' | 'seal' | 'surge' | 'scorch';
 
 export interface SoundState {
   /** 0 to 1: how far through the eight rooms. */
@@ -231,6 +232,29 @@ export function createSound(kit: Kit): Sound {
           break;
         case 'win':
           [0, 4, 7, 12, 16, 19, 24, 28].forEach((n, i) => tone(note(12 + n), t + i * 0.12, 2.2, 0.06, 'triangle'));
+          break;
+        case 'flare':
+          burst(t, 0.5, 0.32, 1800, 0.7, 'bandpass');
+          tone(note(7), t, 0.6, 0.07, 'sawtooth', note(31));
+          tone(note(19), t + 0.04, 0.9, 0.05, 'triangle', note(26));
+          break;
+        case 'eclipse':
+          tone(note(5), t, 0.9, 0.09, 'sawtooth', note(-7));
+          tone(note(6), t, 0.9, 0.05, 'sine', note(-6), true);
+          break;
+        case 'ember':
+          tone(note(36), t, 0.25, 0.04, 'sine', note(43));
+          tone(note(31), t + 0.05, 0.35, 0.03, 'triangle');
+          break;
+        case 'seal':
+          tone(note(19), t, 0.35, 0.03, 'sine', note(24));
+          break;
+        case 'surge':
+          [0, 1, 0, -1].forEach((n, i) => tone(note(-12 + n), t + i * 0.25, 1.2, 0.1, 'sawtooth', note(-17 + n)));
+          burst(t, 2, 0.3, 300, 0.7, 'lowpass');
+          break;
+        case 'scorch':
+          burst(t, 0.15, 0.08, 2600, 4, 'bandpass');
           break;
         case 'lose':
           [12, 8, 3, 0, -5].forEach((n, i) => tone(note(n), t + i * 0.22, 1.4, 0.07, 'sine'));

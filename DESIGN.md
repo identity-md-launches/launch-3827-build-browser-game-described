@@ -1,6 +1,6 @@
 # Lantern Locks: design
 
-The design as it is built in `src/game` (stage 1 of 3), plus the platform kit
+The design as it is built in `src/game` (stage 2 of 3), plus the platform kit
 pieces it relies on. Values come from the source files named in each section.
 
 ## Overview
@@ -30,6 +30,17 @@ Kit theme, passed to the kit's screens through `gameDefinition.theme`
 
 Game prompt (`src/game/overlay.ts`): panel `rgba(14, 12, 24, 0.82)`, 1px
 border `rgba(255, 196, 112, 0.55)`, title `#ffe2b0`, key line `#d8d2e6`.
+
+HUD canvas effects (`src/game/overlay.ts`): hit edge `rgba(190, 20, 50, a)`
+(a up to 0.42, or a steady 0.12 under reduced motion), low-oil edge
+`rgba(4, 3, 10, a)` (a up to 0.5), and edge chevrons for shades out of sight:
+wisps `rgba(225, 140, 255, 0.85)`, lurkers `rgba(255, 110, 90, 0.9)`, each with
+a 1.5px outline `rgba(10, 8, 18, 0.9)`.
+
+Light effects (`src/game/effects.ts`, `src/game/shades.ts`): flare ring and
+burst `rgb(2.6, 1.8, 0.8)` (HDR, bloomed) with a `#ffc070` point light; embers
+`rgb(2.4, 1.4, 0.5)`; turn pulse `rgb(1.8, 1.4, 0.7)`. A lurker's emissive runs
+from `#3a0a28` to `#ff9a3a` as the light burns it.
 
 Scene (`src/game/index.ts`, `src/game/roomview.ts`): background `#07070d`, fog
 `#0a0a14` (exp2, density 0.022), hemisphere light `#51608f` over `#1a1420`,
@@ -94,19 +105,29 @@ gates are iron bars that slide into the floor or up into the lintel.
 | Device prompt | `drawOverlay` in `src/game/overlay.ts` | Names the faced device ("Mirror" or "Prism") and the controls for the current input device (keyboard, touch or gamepad). Hidden when nothing is in reach or the device is behind the camera |
 | Target ring | `RoomView.mark` in `src/game/roomview.ts` | A gold ring on the floor under the device that Turn and Back will affect. It pulses, and the pulse is not removed under reduced motion because it is slow and small |
 | HUD objective | `refreshHud` in `src/game/index.ts` | "Room n of 8, name: light the ... locks", then "the gate is open, walk through" |
-| HUD meter | `kit.hud.meter('oil', 'Lamp oil')` | Lamp oil, which is also health |
-| HUD counters | `room`, `moves` | Room n/8, and turns this room with the fewest possible ("best", computed by `fewestTurns` in `src/game/beam.ts`) |
-| Notices | `kit.hud.say` | The room's hint on arrival, a wrong-colour explanation, the first shade, low oil, and solved |
+| HUD objective, phases | `refreshHud` in `src/game/index.ts` | Also "hold the light while the seal fills" while every lock is lit, and "the light broke, light ... again" when a lurker or a turn breaks it mid-seal |
+| HUD meters | `kit.hud.meter('oil', 'Lamp oil')`, `kit.hud.meter('seal', 'Seal')` | Lamp oil, which is also health. The seal shows only while it is above zero and the gate is shut |
+| HUD counters | `room`, `moves`, `score` | Room n/8, turns this room with the fewest possible ("best", from `fewestTurns` in `src/game/beam.ts`), and the score |
+| Notices | `kit.hud.say` through `teach` | The room's hint on arrival, then one-time lessons as each thing first happens: shade, flare, ember, lurker, eclipse, seal, and the last room's surge. Also wrong colour, low oil, too little oil to flare, and solved |
+| Flare ring | `Effects.flare` | A gold ring that runs out to 4.4 m in 0.45 s, with a point-light burst |
+| Embers | `Effects.drop` | Glowing motes left by burned shades. They bob, drift toward a keeper within 2.6 m, and fade after 16 s |
+| Turn pulse | `Effects.turned` | A gold ring that widens on the floor under a device as it turns |
+| Edge chevrons | `drawMarks` in `src/game/overlay.ts` | One per shade out of sight, at the edge of the clear area and pointing at it. Lurkers are larger and red |
+| Hit and low-oil edges | `drawEdges` in `src/game/overlay.ts` | A red edge after a bite, and a darkening edge below a third of the oil. Both are clipped to the free area |
 
-The actions declared to the kit: `primary` Turn, `secondary` Back, `use` Undo, and
-`jump` Reset (undo every turn in the room).
+The actions declared to the kit: `primary` Turn, `secondary` Back, `use` Undo,
+`jump` Reset (undo every turn in the room) and `dash` Flare. The one title-screen
+option is `difficulty`, labelled Danger, with the choices Fair (default), Calm and Grim.
+The labels are short so that the segmented control fits beside its label at 320px wide.
 
 ## Motion
 
 The beam shimmers, the dust drifts, the keeper bobs and the lantern flickers.
 Under `kit.reducedMotion`, the beam shimmer and the keeper's bob are off and the
-lantern flicker is cut to a sixth. The game has no camera shake and no screen
-flash.
+lantern flicker is cut to a sixth. A bite shakes the camera briefly (0.22 to
+0.35 m, fading over about 0.3 s) and flashes a red edge. Under reduced motion
+there is no shake, and the edge is a steady faint tint. The flare's light burst
+is less than half as strong, and embers do not bob.
 
 ## Do's and Don'ts
 

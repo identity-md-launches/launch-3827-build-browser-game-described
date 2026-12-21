@@ -54,6 +54,8 @@ export interface Trace {
   eyesLit: boolean[];
   doorsOpen: boolean;
   allLit: boolean;
+  /** Cells (row * cols + col) where a lurker stood in the light and swallowed it. */
+  struck: number[];
 }
 
 const LOCK_COLOR: Record<string, number> = { K: 7, X: 1, Y: 2, Z: 4 };
@@ -108,12 +110,13 @@ export function reflect(turn: number, dir: number): number {
 }
 
 /** Follows the light once, with the doors held open or shut. */
-function follow(room: Room, turns: number[], doorsOpen: boolean): Trace {
+function follow(room: Room, turns: number[], doorsOpen: boolean, blocks: ReadonlySet<number> | null): Trace {
   const segments: Segment[] = [];
   const locksLit = room.locks.map(() => false);
   const lockColors = room.locks.map(() => 0);
   const eyesLit = room.eyes.map(() => false);
   const seen = new Set<number>();
+  const struck: number[] = [];
   const stack: Array<{ row: number; col: number; dir: number; color: number; x: number; z: number }> = [];
   const l = room.lantern;
   stack.push({ row: l.row, col: l.col, dir: l.dir, color: WHITE, x: l.col + 0.5 + DX[l.dir] * 0.3, z: l.row + 0.5 + DZ[l.dir] * 0.3 });
@@ -138,7 +141,16 @@ function follow(room: Room, turns: number[], doorsOpen: boolean): Trace {
         segments.push({ x0: x, z0: z, x1: edgeX, z1: edgeZ, color });
         break;
       }
-      if (cell.kind === 'floor' || cell.kind === 'door') continue;
+      if (cell.kind === 'floor' || cell.kind === 'door') {
+        // A lurker standing in the light swallows it: the beam ends at the lurker.
+        const at = row * room.cols + col;
+        if (blocks && blocks.has(at)) {
+          segments.push({ x0: x, z0: z, x1: cx, z1: cz, color });
+          if (struck.indexOf(at) < 0) struck.push(at);
+          break;
+        }
+        continue;
+      }
       segments.push({ x0: x, z0: z, x1: cx, z1: cz, color });
       const key = ((row * room.cols + col) * 4 + dir) * 8 + color;
       if (seen.has(key)) break;
@@ -175,19 +187,19 @@ function follow(room: Room, turns: number[], doorsOpen: boolean): Trace {
     }
   }
   const doorsNow = room.eyes.length > 0 && eyesLit.every((v) => v);
-  return { segments, locksLit, lockColors, eyesLit, doorsOpen: doorsNow, allLit: locksLit.every((v) => v) };
+  return { segments, locksLit, lockColors, eyesLit, doorsOpen: doorsNow, allLit: locksLit.every((v) => v), struck };
 }
 
 /**
  * The beam for this setting of the turns. Doors start shut; if the light then
  * reaches every eye they open and the light is followed again, until it settles.
  */
-export function traceRoom(room: Room, turns: number[]): Trace {
+export function traceRoom(room: Room, turns: number[], blocks: ReadonlySet<number> | null = null): Trace {
   let open = false;
-  let trace = follow(room, turns, open);
+  let trace = follow(room, turns, open, blocks);
   for (let i = 0; i < 4 && trace.doorsOpen !== open; i += 1) {
     open = trace.doorsOpen;
-    trace = follow(room, turns, open);
+    trace = follow(room, turns, open, blocks);
   }
   // Report the doors as they are while this light stands.
   trace.doorsOpen = open && trace.doorsOpen;
