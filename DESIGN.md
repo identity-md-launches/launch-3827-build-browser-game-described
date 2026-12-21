@@ -1,0 +1,121 @@
+# Lantern Locks: design
+
+The design as it is built in `src/game` (stage 1 of 3), plus the platform kit
+pieces it relies on. Values come from the source files named in each section.
+
+## Overview
+
+Lantern Locks is a 3D light-routing puzzle for anyone playing in a browser, on
+keyboard and mouse, touch or a controller. The look is a dark stone vault lit
+almost only by the lantern's beam. Warm white light, coloured beams and glowing
+gems sit on blue-black stone. The scene carries the design, and the 2D chrome
+is kept small: the kit's HUD along the edges, plus one prompt from the game.
+
+Hierarchy in play: the beam and its targets are brightest (they are bloomed
+and not tone-mapped). Next come the device under the keeper's attention (a
+pulsing gold floor ring, plus the prompt), then the room's stone, which
+recedes into fog.
+
+## Colors
+
+Kit theme, passed to the kit's screens through `gameDefinition.theme`
+(`src/game/index.ts`). The kit exposes them as the CSS variables `--accent`,
+`--ink` and `--surface` (`src/platform/kit/kit.ts`, `src/platform/shell.css`).
+
+| Token | Value | Job |
+| --- | --- | --- |
+| `accent` | `#ffc46b` | Lantern gold: the primary button, the tagline, the objective rule, the oil meter |
+| `ink` | `#f4ecdf` | Text on the kit's screens and HUD |
+| `surface` | `#14121f` | Panels behind the kit's screens. Also used for the favicon and the `theme-color` |
+
+Game prompt (`src/game/overlay.ts`): panel `rgba(14, 12, 24, 0.82)`, 1px
+border `rgba(255, 196, 112, 0.55)`, title `#ffe2b0`, key line `#d8d2e6`.
+
+Scene (`src/game/index.ts`, `src/game/roomview.ts`): background `#07070d`, fog
+`#0a0a14` (exp2, density 0.022), hemisphere light `#51608f` over `#1a1420`,
+moonlight `#8fa4d8`, lantern light `#ffb060`.
+
+Beam colours (`beamColor` in `src/game/roomview.ts`): three bits, red 1, green 2,
+blue 4. White (7) is `rgb(1.0, 0.9, 0.68)`, red `rgb(1.0, 0.22, 0.16)`, green
+`rgb(0.25, 1.0, 0.38)`, blue `rgb(0.25, 0.5, 1.0)`. The mixes 3, 5 and 6 come out
+yellow, magenta and cyan. Colour is never the only cue. Each colour also has a
+shape (`colorShape`): white is a diamond, red a pyramid, green a cube, blue a
+ball. The lock gem and the glass that tints for it share that shape. The
+objective names the colours in words ("light the red and white locks").
+
+## Typography
+
+- The kit's screens and HUD (`src/platform/shell.css`, protected) use the kit's
+  own stack and scale. The title `h1` is `clamp(40px, 9vw, 92px)` at weight 800.
+  Labels and buttons are uppercase with tracking from 0.04em to 0.14em. The game
+  cannot change this.
+- The game prompt (`src/game/overlay.ts`) uses `system-ui, -apple-system,
+  "Segoe UI", sans-serif`. The title is 600 at 16px (14px in the upright and
+  short layouts) and the key line is 400 at 14px (12px). Both use sentence case
+  and no tracking.
+- Copy is in sentence case and plain words. It has no em dashes and no emoji.
+  The briefing is three short sentences (46 words of prose on the first screen).
+
+## Layout
+
+- The kit owns the screen layout and its three shapes: `wide`; `upright` (600px
+  wide or less, portrait); and `short` (500px tall or less, landscape). See the
+  `@media` rules in `shell.css`.
+- The game draws only on `kit.hud.canvas`. It reads `kit.hud.layout()` every
+  frame and turns it into boxes with `hudRoom` (`src/game/hudroom.ts`).
+  `keepClear` clips drawing to the free area and the gap in the top row, so the
+  prompt never covers the objective, meters, counters, notices, pause or touch
+  buttons. The prompt sits above the targeted device's projected position and is
+  clamped inside `room.clear`. If it does not fit, it is not drawn.
+- Spacing in the prompt: 12px side padding, 9px top padding, 4px between lines,
+  44px gap above the device.
+
+## Elevation & Depth
+
+The 2D chrome is flat: one translucent panel with a hairline gold border and no
+shadow. Depth lives in the 3D scene. A shadow-casting moon covers the room (the
+shadow map is 2048 on high quality and 1024 on medium, with no shadows on low).
+Point lights sit at the lantern, each lit lock, each glass, and the four
+longest beam runs. Unreal bloom runs on medium and high (strength 0.55, radius
+0.55, threshold 0.9), plus exponential fog.
+
+## Shapes
+
+The prompt has a 10px radius. In the world, mirrors are bronze-framed panes on
+round pedestals. Prisms are violet octahedral crystals with two gold lenses on
+the faces the light leaves by. Locks are iron padlocks whose shackle lifts once
+the room is solved. Eye crystals are pale spheres with a violet iris. Doors and
+gates are iron bars that slide into the floor or up into the lintel.
+
+## Components
+
+| Component | Source | Use and states |
+| --- | --- | --- |
+| Device prompt | `drawOverlay` in `src/game/overlay.ts` | Names the faced device ("Mirror" or "Prism") and the controls for the current input device (keyboard, touch or gamepad). Hidden when nothing is in reach or the device is behind the camera |
+| Target ring | `RoomView.mark` in `src/game/roomview.ts` | A gold ring on the floor under the device that Turn and Back will affect. It pulses, and the pulse is not removed under reduced motion because it is slow and small |
+| HUD objective | `refreshHud` in `src/game/index.ts` | "Room n of 8, name: light the ... locks", then "the gate is open, walk through" |
+| HUD meter | `kit.hud.meter('oil', 'Lamp oil')` | Lamp oil, which is also health |
+| HUD counters | `room`, `moves` | Room n/8, and turns this room with the fewest possible ("best", computed by `fewestTurns` in `src/game/beam.ts`) |
+| Notices | `kit.hud.say` | The room's hint on arrival, a wrong-colour explanation, the first shade, low oil, and solved |
+
+The actions declared to the kit: `primary` Turn, `secondary` Back, `use` Undo, and
+`jump` Reset (undo every turn in the room).
+
+## Motion
+
+The beam shimmers, the dust drifts, the keeper bobs and the lantern flickers.
+Under `kit.reducedMotion`, the beam shimmer and the keeper's bob are off and the
+lantern flicker is cut to a sixth. The game has no camera shake and no screen
+flash.
+
+## Do's and Don'ts
+
+- Do keep every colour cue paired with a shape (`colorShape`) and a word.
+- Do place any new HUD drawing through `hudRoom` and `keepClear`, read from
+  `kit.hud.layout()` each frame.
+- Do add a room by appending a `RoomPlan` to `src/game/rooms.ts` in the grid
+  language documented at the top of that file. Then check it is solvable and not
+  solved at the start with `fewestTurns`, which returns -1 for an unsolvable room.
+- Don't add 2D panels for things the kit already shows (objective, meters,
+  counters, notices), and don't copy sizes out of `shell.css`.
+- Don't add uppercase or tracked text in the game's own drawing.

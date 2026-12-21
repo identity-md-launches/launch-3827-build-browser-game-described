@@ -8,7 +8,8 @@ One kit serves every kind of game. The brief of each job says which kind it is b
 (an adventure, an arcade game, a joke game, a puzzle, a calm place, or whatever its
 creator described) and with that how long a run is, how it ends and what it is scored on.
 
-The sample game is Lamplight: a lamplighter crossing a fogbound ruin at night.
+The game in `src/game` is **Lantern Locks** (stage 1 of 3: the world and the core loop).
+See [Lantern Locks](#lantern-locks) below for how it plays, how to preview it and what was checked.
 
 ## Run it
 
@@ -68,3 +69,104 @@ Read [TEMPLATE_RULES.md](TEMPLATE_RULES.md) first. In short:
   TEMPLATE_RULES.md has the list, and `npm run build` runs the same reading.
 - The game is scored for quality on the lines its brief names (for an adventure:
   world, play, feel, sound, presentation, fit) and must reach the bar on every one.
+
+## Lantern Locks
+
+You turn mirrors and prisms to route a lantern's beam to the locks in each of eight
+rooms. Later rooms add coloured glass (it passes only its own colour), prisms that
+split the beam in two, and doors that stay open only while light falls on an eye
+crystal. Once every lock in a room is lit at the same moment, the gate opens.
+Walk through it to enter the next room. Leaving the eighth room wins the run.
+There is no clock, and any turn can be undone.
+
+What works against you is the lamp. Its oil (the health meter) burns down while
+you stand in the dark. From room 2, shades drift in to drink it, and from room 4
+larger lurkers that circle and lunge join them. Standing in the beam refills the
+oil, and any beam a shade crosses burns it away. A player who does nothing runs
+dry in 95 seconds (110 with Shades set to Few) and loses.
+
+| Input | Keyboard and mouse | Touch | Controller |
+| --- | --- | --- | --- |
+| Walk | WASD or arrows | Left stick | Left stick |
+| Look (turn the view, tilt to see more) | Mouse, or I J K L | Drag | Right stick |
+| Turn the faced device clockwise | F or left click | Turn | Right trigger |
+| Turn it back | G or right click | Back | Left trigger |
+| Undo the last turn | E | Undo | X |
+| Undo every turn in the room | Space | Reset | A |
+
+Files in `src/game`:
+
+- `rooms.ts`: the eight rooms, drawn as text.
+- `beam.ts`: the light rules (reflection, splitting, tinting, eyes and doors) and
+  `fewestTurns`, which finds a room's minimum number of turns.
+- `roomview.ts`: the 3D room and the beam.
+- `keeper.ts`: the player.
+- `shades.ts`: the shades and lurkers.
+- `audio.ts`: all sound, generated with Web Audio.
+- `textures.ts`: canvas textures.
+- `overlay.ts` and `hudroom.ts`: the device prompt on the HUD canvas.
+- `index.ts`: the run.
+
+Score per room: 500 for opening it, plus 100 for each room already behind you,
+plus up to 400 for using the fewest turns (minus 50 per extra turn), plus up to
+200 for the oil left. Each burned shade adds 25, and each lurker 60.
+`snapshot().progress` is rooms opened out of 8.
+
+### Install, preview, rebuild
+
+```bash
+npm ci            # install exactly the locked dependencies
+npm run dev       # live preview with Vite (http://localhost:5173)
+npm run build     # publisher's source check (scan/check.mjs), then vite build into dist/
+npx vite preview  # serve the built dist/ locally
+```
+
+`dist/` is committed (forced past `.gitignore`). It is built with `base: './'`, so
+every asset URL is relative and the folder works from any static host or gateway
+subpath. The publisher rebuilds the game from `src/game` itself.
+
+### Validation (stage 1)
+
+These were run on this machine against the final source.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Typecheck | `npx tsc --noEmit -p .` | exit 0, no errors |
+| Production build | `npm run build` | `source check: src/game is clean (11 files)`, then Vite built `dist/index.html`, one CSS file and one JS file (771 kB, 209 kB gzip) |
+| Puzzle solvability | a scratch script that ran `parseRoom`, `traceRoom` and `fewestTurns` (from `beam.ts`) on every room | All 8 rooms are solvable and none is solved at the start. Fewest turns by room: 1, 2, 2, 4, 5, 2, 5, 6. Every device has a floor cell beside it |
+| Scripted play (headless Chromium 131 through Playwright, with SwiftShader WebGL, serving `dist/`) | press Play, walk to the mirror, then G (turn back), E (undo), F (turn), then walk to the gate | Turns went 0, 1 after G, 0 after undo, 1 after F. The objective changed to "the gate is open". At 1280x720, walking into the gate loaded room 2 ("Room 2 of 8, Two Turns") and the first-shade notice appeared. On the last run at 640x360 the scripted walk stopped short of the gate (the timed key holds depend on frame rate), so room 2 was not reached in that run |
+| Losing when idle | the same harness, pressing Play and then nothing | The end screen read "The lamp went out" with time 1:35 (95 s of game time), under the 120 s limit |
+| Console | the same runs | No errors. One warning comes from the protected kit, which sets `PCFSoftShadowMap` (three r187 falls back to `PCFShadowMap`) |
+| Design probe | `node .imd/reads/skills/design-critic/scripts/taste.mjs --out test/scratch/taste` | 14 of 16 pass: render, layout, targets, contrast, eyebrows, type-sizes, type-faces, glyphs, slogans, repetition, copy-budget (46 words at 390), chrome, motion, share. The 2 fails are casing and tracking, both from the kit's protected `src/platform/shell.css` (see below) |
+
+Limitations: the scripted runs used software WebGL at 7 to 60 fps, so they do not
+measure real frame rate. The kit caps `dt` at 1/20 s, so at low frame rates game
+time runs slower than real time. No physical touch device, controller or screen
+reader was tested, and native 200% zoom was not checked. Only rooms 1 and 2 were
+entered in the browser. Rooms 3 to 8 are checked by the solver, not played.
+
+### Better Interface review
+
+The pinned guide was applied while building and reviewed against its six domains.
+The browser evidence is the Playwright runs and probe screenshots above (390, 320
+and 1440 wide, plus in-game shots at 1280x720).
+
+| Domain | Coverage | Findings and fixes |
+| --- | --- | --- |
+| Accessibility | Checked | **Medium, fixed.** Locks and glass were told apart by colour alone (`src/game/roomview.ts`, `addLock` and `addFilter`). Each colour now has its own shape (`colorShape`, `roomview.ts:33`), and the objective names the colours in words. Reduced motion turns off the beam shimmer and the keeper's bob and cuts the lantern flicker; there is no shake or flash. The kit owns focus, keyboard and menu semantics. A screen-reader session was not performed |
+| Layout | Checked | The prompt is placed from `kit.hud.layout()` through `hudRoom` and `keepClear` (`src/game/overlay.ts`) and is clamped inside the free area. The probe found no overflow or overlap at 320, 390 or 1440. At 390, the first screen shows the title, the briefing, the option and Play |
+| Writing | Checked | **Medium, fixed.** The briefing was 65 words of prose on the first screen, over the probe's 60 (`src/game/index.ts`, `briefing`). It now has 46. Action labels are verbs (Turn, Back, Undo, Reset). The wrong-colour notice says which colour the lock wants |
+| Typography | Checked | The game's own text uses sentence case with no tracking. **Low, not fixable here.** The probe's casing and tracking fails are the kit's uppercase, tracked labels in the protected `shell.css` (lines 22 to 71), which the publisher replaces with its own copy |
+| Colors | Checked | The probe passed contrast on the rendered kit screens. The prompt's text colours (`#ffe2b0` and `#d8d2e6` on a panel at 82% opacity) were not measured, because the panel sits over the moving 3D scene |
+| UI | Checked | One prompt plus the kit's HUD, a flat panel with no shadow, and the floor ring as the targeting cue. No new controls were drawn over the kit's own |
+
+Completion: complete for the stated scope (stage 1), with the limitations listed above.
+
+### Files outside `src/game`
+
+`index.html` gained a title, a description, an inline SVG favicon, `og:title`,
+`og:description` and `og:image` (an inline SVG, so no asset file was added). The
+assignment requires these. The publisher replaces this file with its own when it
+rebuilds the game. `DESIGN.md`, this section and the built `dist/` are also
+delivered. No dependency, lockfile or build configuration was changed, and
+`src/game/items.json` is still `{ "items": [] }`.
